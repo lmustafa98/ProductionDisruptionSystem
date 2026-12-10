@@ -1,0 +1,9 @@
+.aws-sam/
+.nuget/
+.vs/
+[Bb]in/
+[Oo]bj/
+*.user
+*.suo
+.env
+/deploy.yml

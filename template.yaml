@@ -1,0 +1,92 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Event-Driven Production Disruption Detection System - .NET
+
+Globals:
+  Function:
+    Runtime: dotnet8
+    Timeout: 30
+    MemorySize: 256
+
+Resources:
+  ProductionEventsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: production-events-queue
+
+  DisruptionAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: disruption-alerts-topic
+
+  DisruptionTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: DisruptionEvents
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: DisruptionId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: DisruptionId
+          KeyType: HASH
+
+  IngestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: ingestProductionEvent
+      CodeUri: IngestProductionEventFunction/
+      Handler: IngestProductionEventFunction::IngestProductionEventFunction.Function::FunctionHandler
+      Policies:
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt ProductionEventsQueue.QueueName
+      Environment:
+        Variables:
+          QUEUE_URL: !Ref ProductionEventsQueue
+      Events:
+        ApiEvent:
+          Type: Api
+          Properties:
+            Path: /events
+            Method: post
+
+  AnalyzeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: analyzeDisruptionRisk
+      CodeUri: AnalyzeDisruptionRiskFunction/
+      Handler: AnalyzeDisruptionRiskFunction::AnalyzeDisruptionRiskFunction.Function::FunctionHandler
+      Policies:
+        - SQSPollerPolicy:
+            QueueName: !GetAtt ProductionEventsQueue.QueueName
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DisruptionTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt DisruptionAlertsTopic.TopicName
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref DisruptionTable
+          SNS_TOPIC_ARN: !Ref DisruptionAlertsTopic
+      Events:
+        QueueTrigger:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt ProductionEventsQueue.Arn
+            BatchSize: 1
+
+  AlertFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: sendDisruptionAlert
+      CodeUri: SendDisruptionAlertFunction/
+      Handler: SendDisruptionAlertFunction::SendDisruptionAlertFunction.Function::FunctionHandler
+      Events:
+        SnsTrigger:
+          Type: SNS
+          Properties:
+            Topic: !Ref DisruptionAlertsTopic
+
+Outputs:
+  ApiUrl:
+    Description: API Gateway endpoint URL
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/events"
